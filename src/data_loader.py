@@ -7,6 +7,7 @@ agar logic path handling & pembacaan data tidak ditulis ulang di tiap notebook.
 """
 
 from pathlib import Path
+import random
 import pandas as pd
 
 # ---------------------------------------------------------------------------
@@ -110,3 +111,27 @@ def imbalance_ratio(df_counts: pd.DataFrame, count_col: str = "jumlah_citra") ->
     if min_count == 0:
         return float("inf")
     return round(max_count / min_count, 2)
+
+def sample_image_paths(
+    base_dir: Path,
+    class_names: list[str] = CLASS_NAMES,
+    n_samples: int = 5,
+    seed: int = 42,
+) -> dict[str, list[Path]]:
+    """
+    Mengambil sampel path citra secara acak untuk tiap kelas.
+    Berguna untuk inspeksi visual (variasi sudut, pencahayaan, latar belakang) saat EDA.
+
+    Mengembalikan dict: {nama_kelas: [path1, path2, ...]}
+    """
+    rng = random.Random(seed)
+    samples = {}
+    for cls in class_names:
+        cls_dir = base_dir / cls
+        paths = list_image_paths(cls_dir)
+        if not paths:
+            samples[cls] = []
+            continue
+        k = min(n_samples, len(paths))
+        samples[cls] = rng.sample(paths, k)
+    return samples
