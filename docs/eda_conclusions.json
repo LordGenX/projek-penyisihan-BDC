@@ -1,0 +1,21 @@
+{
+  "target_image_size": [
+    224,
+    224
+  ],
+  "resize_strategy": "resize_then_center_crop",
+  "color_mode": "RGB",
+  "normalization": "rescale_1_255_or_model_specific_preprocess_input",
+  "class_weight": {
+    "2": 0.704,
+    "0": 0.884,
+    "1": 2.232
+  },
+  "minority_class": "electronic",
+  "extra_augmentation_for_minority_class": true,
+  "duplicate_groups_to_dedupe": 62,
+  "images_to_remove_duplicates": 62,
+  "images_to_remove_corrupt": 0,
+  "images_to_remove_zero_byte": 0,
+  "outlier_images_over_1000px": 904
+}

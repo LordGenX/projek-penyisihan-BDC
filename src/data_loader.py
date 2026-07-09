@@ -8,7 +8,10 @@ agar logic path handling & pembacaan data tidak ditulis ulang di tiap notebook.
 
 from pathlib import Path
 import random
+import hashlib
+
 import pandas as pd
+from PIL import Image
 
 # ---------------------------------------------------------------------------
 # Konstanta proyek
@@ -112,6 +115,7 @@ def imbalance_ratio(df_counts: pd.DataFrame, count_col: str = "jumlah_citra") ->
         return float("inf")
     return round(max_count / min_count, 2)
 
+
 def sample_image_paths(
     base_dir: Path,
     class_names: list[str] = CLASS_NAMES,
@@ -135,3 +139,134 @@ def sample_image_paths(
         k = min(n_samples, len(paths))
         samples[cls] = rng.sample(paths, k)
     return samples
+
+
+def get_image_metadata(
+    base_dir: Path,
+    class_names: list[str] = CLASS_NAMES,
+    n_sample_per_class: int | None = None,
+    seed: int = 42,
+) -> pd.DataFrame:
+    """
+    Membaca metadata (ukuran/resolusi & format) seluruh citra tanpa men-decode isi pikselnya
+    (Image.open bersifat lazy, hanya membaca header) — sehingga tetap cepat walau dataset besar.
+
+    Jika n_sample_per_class diisi, hanya sejumlah itu citra per kelas yang diperiksa
+    (mempercepat proses untuk dataset sangat besar). None berarti periksa seluruh citra.
+
+    Mengembalikan DataFrame dengan kolom:
+    filepath, kelas, width, height, aspect_ratio, format, mode
+    """
+    rng = random.Random(seed)
+    records = []
+    for cls in class_names:
+        cls_dir = base_dir / cls
+        paths = list_image_paths(cls_dir)
+        if n_sample_per_class is not None and len(paths) > n_sample_per_class:
+            paths = rng.sample(paths, n_sample_per_class)
+
+        for fp in paths:
+            try:
+                with Image.open(fp) as img:
+                    w, h = img.size
+                    records.append({
+                        "filepath": str(fp),
+                        "kelas": cls,
+                        "width": w,
+                        "height": h,
+                        "aspect_ratio": round(w / h, 3) if h else None,
+                        "format": img.format,
+                        "mode": img.mode,
+                    })
+            except Exception as e:
+                print(f"[PERINGATAN] Gagal membaca {fp}: {e}")
+
+    return pd.DataFrame(records)
+
+
+# ---------------------------------------------------------------------------
+# Pemeriksaan kualitas data
+# ---------------------------------------------------------------------------
+def _compute_file_hash(filepath: Path, chunk_size: int = 8192) -> str:
+    """Menghitung hash MD5 dari isi file, dipakai untuk mendeteksi citra duplikat persis."""
+    hasher = hashlib.md5()
+    with open(filepath, "rb") as f:
+        while chunk := f.read(chunk_size):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def check_data_quality(base_dir: Path, class_names: list[str] = CLASS_NAMES) -> dict:
+    """
+    Memeriksa kualitas data dalam satu kali pemindaian per file:
+    - file berukuran 0 byte
+    - citra corrupt/rusak (gagal dibuka & diverifikasi oleh PIL)
+    - citra duplikat persis (berdasarkan hash MD5 isi file)
+
+    File 0 byte tidak diperiksa lebih lanjut (corrupt/hash), begitu juga file corrupt
+    tidak dihitung hash-nya, agar proses tidak sia-sia pada file yang sudah jelas rusak.
+
+    Mengembalikan dict berisi 3 DataFrame: 'zero_byte', 'corrupt', 'duplicates'.
+    """
+    zero_byte_records = []
+    corrupt_records = []
+    hash_map: dict[str, list[dict]] = {}
+
+    for cls in class_names:
+        cls_dir = base_dir / cls
+        for fp in list_image_paths(cls_dir):
+            size = fp.stat().st_size
+            if size == 0:
+                zero_byte_records.append({"filepath": str(fp), "kelas": cls, "size_bytes": size})
+                continue
+
+            is_corrupt = False
+            try:
+                with Image.open(fp) as img:
+                    img.verify()
+            except Exception as e:
+                is_corrupt = True
+                corrupt_records.append({"filepath": str(fp), "kelas": cls, "error": str(e)})
+
+            if is_corrupt:
+                continue
+
+            try:
+                file_hash = _compute_file_hash(fp)
+                hash_map.setdefault(file_hash, []).append({"filepath": str(fp), "kelas": cls})
+            except Exception as e:
+                print(f"[PERINGATAN] Gagal menghitung hash {fp}: {e}")
+
+    zero_byte_df = pd.DataFrame(zero_byte_records, columns=["filepath", "kelas", "size_bytes"])
+    corrupt_df = pd.DataFrame(corrupt_records, columns=["filepath", "kelas", "error"])
+
+    duplicate_records = []
+    for file_hash, entries in hash_map.items():
+        if len(entries) > 1:
+            for entry in entries:
+                duplicate_records.append({**entry, "hash": file_hash, "jumlah_duplikat": len(entries)})
+    duplicate_df = pd.DataFrame(duplicate_records, columns=["filepath", "kelas", "hash", "jumlah_duplikat"])
+
+    return {"zero_byte": zero_byte_df, "corrupt": corrupt_df, "duplicates": duplicate_df}
+
+
+def export_quality_report(quality_dict: dict, output_path: Path) -> pd.DataFrame:
+    """
+    Menggabungkan hasil check_data_quality() menjadi satu daftar (filepath, kelas, issue_type)
+    dan menyimpannya sebagai CSV — dipakai sebagai acuan pembersihan data pada tahap preprocessing.
+    """
+    frames = []
+    for issue_type, df in quality_dict.items():
+        if df.empty:
+            continue
+        tmp = df[["filepath", "kelas"]].copy()
+        tmp["issue_type"] = issue_type
+        frames.append(tmp)
+
+    combined = (
+        pd.concat(frames, ignore_index=True) if frames
+        else pd.DataFrame(columns=["filepath", "kelas", "issue_type"])
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    combined.to_csv(output_path, index=False)
+    return combined
